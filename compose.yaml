@@ -1,0 +1,54 @@
+x-app: &app
+  build: .
+  environment: &app-env
+    DATABASE_URL: postgresql://lab:lab@postgres:5432/lab
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: lab
+      POSTGRES_USER: lab
+      POSTGRES_PASSWORD: lab
+    ports: ["127.0.0.1:${PG_PORT:-55432}:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lab -d lab"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  migrate:
+    <<: *app
+    command: ["python", "-m", "messaging.migrate"]
+    depends_on:
+      postgres: {condition: service_healthy}
+  api:
+    <<: *app
+    environment:
+      <<: *app-env
+      TENANT_PENDING_LIMIT: ${TENANT_PENDING_LIMIT:-0}
+    command: ["uvicorn", "messaging.api:app", "--host", "0.0.0.0", "--limit-concurrency", "128"]
+    ports: ["127.0.0.1:${API_PORT:-8002}:8000"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+  worker:
+    <<: *app
+    command: ["python", "-m", "messaging.worker"]
+    environment:
+      <<: *app-env
+      BATCH_SIZE: ${BATCH_SIZE:-16}
+      LEASE_SECONDS: ${LEASE_SECONDS:-15}
+      POLL_SECONDS: ${POLL_SECONDS:-0.1}
+      PROCESSING_DELAY: ${PROCESSING_DELAY:-0}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+  tools:
+    <<: *app
+    build: {context: ., target: tools}
+    profiles: ["tools"]
+    environment:
+      <<: *app-env
+      API_URL: http://api:8000
+      TEST_DATABASE_URL: postgresql://lab:lab@postgres:5432/lab
+
+volumes:
+  pgdata:
